@@ -31,11 +31,26 @@ const MODE_LABELS: Record<GameMode, string> = {
   [MODE_BUILDANYWHERE]: 'Build Anywhere',
 };
 
-function toUint8Array(raw: unknown): Uint8Array | null {
+const PEER_OPTIONS = {
+  pingInterval: 5000,
+  config: {
+    iceServers: [
+      { urls: 'stun:stun.l.google.com:19302' },
+      { urls: 'stun:stun1.l.google.com:19302' },
+      { urls: 'stun:stun.cloudflare.com:3478' },
+    ],
+  },
+};
+
+async function toUint8Array(raw: unknown): Promise<Uint8Array | null> {
   if (raw instanceof Uint8Array) return raw;
   if (raw instanceof ArrayBuffer) return new Uint8Array(raw);
   if (ArrayBuffer.isView(raw)) {
     return new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
+  }
+  if (typeof Blob !== 'undefined' && raw instanceof Blob) {
+    const ab = await raw.arrayBuffer();
+    return new Uint8Array(ab);
   }
   return null;
 }
@@ -60,9 +75,23 @@ export class P2PModeTransport implements IFTransport {
   private remoteConns = new Set<DataConnection>();
   private queue: Uint8Array[] = [];
   private connectTimer: number | null = null;
+  private beforeUnloadHandler: () => void;
 
   constructor(private mode: GameMode) {
-    this.tryBecomeHost();
+    this.beforeUnloadHandler = () => {
+      try {
+        this.peer?.destroy();
+      } catch {
+        // ignore
+      }
+    };
+    window.addEventListener('beforeunload', this.beforeUnloadHandler);
+    window.addEventListener('pagehide', this.beforeUnloadHandler);
+
+    // Defer start by 1 microtask so caller can attach onStatus/onData/onClose first
+    queueMicrotask(() => {
+      if (!this.closed) this.tryBecomeHost();
+    });
   }
 
   private emitStatus(msg: string): void {
@@ -74,7 +103,7 @@ export class P2PModeTransport implements IFTransport {
     const label = MODE_LABELS[this.mode];
     this.emitStatus(`SConnecting to ${label} server...`);
 
-    const peer = new Peer(hostId);
+    const peer = new Peer(hostId, PEER_OPTIONS);
     this.peer = peer;
 
     peer.on('open', () => {
@@ -93,18 +122,26 @@ export class P2PModeTransport implements IFTransport {
           }
         },
         true,
-        () => this.close()
+        () => this.close('Server closed.')
       );
 
       this.emitStatus(`BYou are hosting ${label}! Others can now join.`);
 
-      // Flush queued outgoing packets (e.g. MSG_LOGIN) into our local server
       for (const pkt of this.queue) {
         this.server.onClientData(this.localClientId, pkt);
       }
       this.queue = [];
 
-      // Accept incoming WebRTC players
+      peer.on('disconnected', () => {
+        if (!this.closed && !peer.destroyed) {
+          try {
+            peer.reconnect();
+          } catch {
+            // ignore
+          }
+        }
+      });
+
       peer.on('connection', (conn: DataConnection) => {
         if (this.closed || !this.server) {
           conn.close();
@@ -118,7 +155,9 @@ export class P2PModeTransport implements IFTransport {
           remoteId = this.server.addClient(
             (data) => {
               if (conn.open) {
-                conn.send(data);
+                // Send clean ArrayBuffer copy for raw WebRTC DataChannel
+                const ab = data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength);
+                conn.send(ab);
               }
             },
             false,
@@ -131,11 +170,11 @@ export class P2PModeTransport implements IFTransport {
 
         conn.on('data', (raw) => {
           register();
-          if (!this.server || remoteId === -1) return;
-          const bytes = toUint8Array(raw);
-          if (bytes) {
-            this.server.onClientData(remoteId, bytes);
-          }
+          void toUint8Array(raw).then((bytes) => {
+            if (bytes && this.server && remoteId !== -1) {
+              this.server.onClientData(remoteId, bytes);
+            }
+          });
         });
 
         const drop = () => {
@@ -155,12 +194,11 @@ export class P2PModeTransport implements IFTransport {
     peer.on('error', (err) => {
       if (this.closed) return;
       if (err.type === 'unavailable-id') {
-        // Someone else is already hosting this mode — join them!
         peer.destroy();
         this.peer = null;
         this.joinExistingHost();
       } else {
-        this.emitStatus(`SSignaling error (${err.type}). Falling back to offline solo.`);
+        this.emitStatus(`SSignaling error (${err.type}). Running in offline solo mode.`);
         peer.destroy();
         this.peer = null;
         this.fallbackToLocal();
@@ -173,7 +211,7 @@ export class P2PModeTransport implements IFTransport {
     const label = MODE_LABELS[this.mode];
     this.emitStatus(`BFound active ${label} server — joining...`);
 
-    const clientPeer = new Peer();
+    const clientPeer = new Peer(PEER_OPTIONS);
     this.peer = clientPeer;
 
     clientPeer.on('open', () => {
@@ -182,16 +220,19 @@ export class P2PModeTransport implements IFTransport {
         return;
       }
 
-      const conn = clientPeer.connect(hostId, { reliable: true });
+      const conn = clientPeer.connect(hostId, {
+        reliable: true,
+        serialization: 'raw',
+      });
       this.hostConn = conn;
 
-      // Guard against stale host peer IDs that never answer
       this.connectTimer = window.setTimeout(() => {
         if (!this.closed && this.role === 'pending') {
-          this.emitStatus('SHost did not respond. Re-select the mode to retry.');
-          this.close();
+          this.close(
+            `Could not reach ${label} host (timed out). Try again in a few seconds.`
+          );
         }
-      }, 10000);
+      }, 15000);
 
       conn.on('open', () => {
         if (this.connectTimer !== null) {
@@ -205,30 +246,30 @@ export class P2PModeTransport implements IFTransport {
         this.role = 'client';
         this.emitStatus(`BJoined ${label} server!`);
         for (const pkt of this.queue) {
-          conn.send(pkt);
+          const ab = pkt.buffer.slice(pkt.byteOffset, pkt.byteOffset + pkt.byteLength);
+          conn.send(ab);
         }
         this.queue = [];
       });
 
       conn.on('data', (raw) => {
         if (this.closed) return;
-        const bytes = toUint8Array(raw);
-        if (bytes) {
-          this.onData?.(bytes);
-        }
+        void toUint8Array(raw).then((bytes) => {
+          if (bytes && !this.closed) {
+            this.onData?.(bytes);
+          }
+        });
       });
 
       conn.on('close', () => {
         if (!this.closed) {
-          this.closed = true;
-          this.onClose?.('Host disconnected. Click the mode again to host or rejoin.');
+          this.close('Host disconnected. Click the mode again to host or rejoin.');
         }
       });
 
-      conn.on('error', () => {
+      conn.on('error', (err) => {
         if (!this.closed) {
-          this.closed = true;
-          this.onClose?.('Lost connection to host.');
+          this.close(`Connection error: ${err?.message || 'lost connection to host'}`);
         }
       });
     });
@@ -236,13 +277,11 @@ export class P2PModeTransport implements IFTransport {
     clientPeer.on('error', (err) => {
       if (this.closed) return;
       if (err.type === 'peer-unavailable') {
-        // Host just left right as we tried to join — claim host!
         clientPeer.destroy();
         this.peer = null;
         this.tryBecomeHost();
       } else {
-        this.closed = true;
-        this.onClose?.(`Connection error: ${err.type}`);
+        this.close(`Signaling error: ${err.type}`);
       }
     });
   }
@@ -259,7 +298,7 @@ export class P2PModeTransport implements IFTransport {
         }
       },
       true,
-      () => this.close()
+      () => this.close('Left solo game.')
     );
     for (const pkt of this.queue) {
       this.server.onClientData(this.localClientId, pkt);
@@ -277,15 +316,18 @@ export class P2PModeTransport implements IFTransport {
         }
       });
     } else if (this.role === 'client' && this.hostConn?.open) {
-      this.hostConn.send(copy);
+      const ab = copy.buffer.slice(copy.byteOffset, copy.byteOffset + copy.byteLength);
+      this.hostConn.send(ab);
     } else {
       this.queue.push(copy);
     }
   }
 
-  close(): void {
+  close(reason = 'Left server.'): void {
     if (this.closed) return;
     this.closed = true;
+    window.removeEventListener('beforeunload', this.beforeUnloadHandler);
+    window.removeEventListener('pagehide', this.beforeUnloadHandler);
     if (this.connectTimer !== null) {
       clearTimeout(this.connectTimer);
       this.connectTimer = null;
@@ -311,7 +353,7 @@ export class P2PModeTransport implements IFTransport {
     } catch {
       // ignore
     }
-    this.onClose?.('Left server.');
+    this.onClose?.(reason);
   }
 }
 
