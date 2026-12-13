@@ -1,5 +1,9 @@
 // Main client entry point: 4-Server Auto-Host/Join Lobby + 1:1 Game Loop
-import './style.css';
+import styleCss from './style.css?inline';
+
+const styleEl = document.createElement('style');
+styleEl.textContent = styleCss;
+document.head.appendChild(styleEl);
 import { IFPlayer, IFWorldData } from '../shared/datatypes.ts';
 import { getProjectileExplodeFromDesc } from '../shared/projCalc.ts';
 import {

@@ -36,6 +36,8 @@ export class IFHud {
   constructor(container: HTMLElement, private worldData: IFWorldData) {
     this.canvas = document.createElement('canvas');
     this.canvas.className = 'if-hud-canvas';
+    this.canvas.style.cssText =
+      'position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:10;';
     container.appendChild(this.canvas);
     this.ctx = this.canvas.getContext('2d')!;
     this.resize(window.innerWidth, window.innerHeight);
