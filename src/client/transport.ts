@@ -32,6 +32,7 @@ const MODE_LABELS: Record<GameMode, string> = {
 };
 
 const PEER_OPTIONS = {
+  debug: 0,
   pingInterval: 5000,
   config: {
     iceServers: [

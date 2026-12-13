@@ -439,7 +439,7 @@ function startGame(cfg: LaunchConfig): void {
   const onMouseDown = (e: MouseEvent) => {
     sound.unlock();
     if (document.pointerLockElement !== canvas) {
-      canvas.requestPointerLock?.();
+      Promise.resolve(canvas.requestPointerLock?.()).catch(() => {});
       return;
     }
     if (hud.drawMenu) {
@@ -538,7 +538,7 @@ function startGame(cfg: LaunchConfig): void {
   window.addEventListener('resize', onResize);
 
   onResize();
-  canvas.requestPointerLock?.();
+  Promise.resolve(canvas.requestPointerLock?.()).catch(() => {});
 
   function cleanup(message: string): void {
     if (!running) return;
