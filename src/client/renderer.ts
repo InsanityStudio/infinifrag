@@ -32,11 +32,16 @@ precision mediump float;
 in vec4 vColor;
 in vec3 vWorldPos;
 uniform vec3 uCamPos;
+uniform float uGridFade;
 out vec4 outColor;
 void main() {
   float dist = length(vWorldPos - uCamPos);
-  float fog = smoothstep(30.0, 105.0, dist);
-  outColor = vec4(vColor.rgb * (1.0 - fog), vColor.a);
+  float fog = smoothstep(25.0, 85.0, dist);
+  float alpha = vColor.a;
+  if (uGridFade > 0.5) {
+    alpha *= (1.0 - smoothstep(12.0, 50.0, dist));
+  }
+  outColor = vec4(vColor.rgb * (1.0 - fog), alpha);
 }
 `;
 
@@ -193,12 +198,14 @@ export class IFRenderer {
   private program: WebGLProgram;
   private uMVP: WebGLUniformLocation;
   private uCamPos: WebGLUniformLocation;
+  private uGridFade: WebGLUniformLocation;
   private vao: WebGLVertexArrayObject;
   private vbo: WebGLBuffer;
 
   private tris = new DynamicBatch(65536);
   private addTris = new DynamicBatch(1024); // additive-blended CTF flag columns
   private lines = new DynamicBatch(32768);
+  private gridLines = new DynamicBatch(1024);
   private mvp: Float32Array = new Float32Array(16);
 
   constructor(private canvas: HTMLCanvasElement) {
@@ -218,6 +225,7 @@ export class IFRenderer {
     this.program = prog;
     this.uMVP = gl.getUniformLocation(prog, 'uMVP')!;
     this.uCamPos = gl.getUniformLocation(prog, 'uCamPos')!;
+    this.uGridFade = gl.getUniformLocation(prog, 'uGridFade')!;
 
     this.vao = gl.createVertexArray()!;
     this.vbo = gl.createBuffer()!;
@@ -270,6 +278,7 @@ export class IFRenderer {
     this.tris.reset();
     this.addTris.reset();
     this.lines.reset();
+    this.gridLines.reset();
 
     // 1. Map cubes (exact engine.pyc order: cubes, then ground, then players, then projectiles, then flags)
     for (const block of worldData.map.data.values()) {
@@ -310,6 +319,7 @@ export class IFRenderer {
     gl.bindBuffer(gl.ARRAY_BUFFER, this.vbo);
 
     // Opaque / standard-blended triangles
+    gl.uniform1f(this.uGridFade, 0.0);
     if (this.tris.count > 0) {
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
       gl.bufferData(
@@ -320,7 +330,22 @@ export class IFRenderer {
       gl.drawArrays(gl.TRIANGLES, 0, this.tris.count);
     }
 
-    // Lines (grid, cube outlines, wireframe projectiles)
+    // Floor grid lines (fade alpha with distance so 1px black lines don't black out the floor before fog)
+    if (this.gridLines.count > 0) {
+      gl.uniform1f(this.uGridFade, 1.0);
+      gl.depthMask(false);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.bufferData(
+        gl.ARRAY_BUFFER,
+        this.gridLines.data.subarray(0, this.gridLines.count * 7),
+        gl.DYNAMIC_DRAW
+      );
+      gl.drawArrays(gl.LINES, 0, this.gridLines.count);
+      gl.depthMask(true);
+      gl.uniform1f(this.uGridFade, 0.0);
+    }
+
+    // Lines (cube outlines, wireframe projectiles)
     if (this.lines.count > 0) {
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
       gl.bufferData(
@@ -371,10 +396,10 @@ export class IFRenderer {
     }
 
     for (let i = 0; i < xlen; i++) {
-      this.lines.line(i, 0.002, ylen, i, 0.002, 0, 0, 0, 0, 1);
+      this.gridLines.line(i, 0.002, ylen, i, 0.002, 0, 0, 0, 0, 1);
     }
     for (let i = 0; i < ylen; i++) {
-      this.lines.line(0, 0.002, i, xlen, 0.002, i, 0, 0, 0, 1);
+      this.gridLines.line(0, 0.002, i, xlen, 0.002, i, 0, 0, 0, 1);
     }
   }
 
