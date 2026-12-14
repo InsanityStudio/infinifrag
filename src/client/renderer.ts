@@ -248,9 +248,9 @@ export class IFRenderer {
     const gl = this.gl;
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
-    // Exact engine.pyc resize(): gluPerspective(45, 1.0 * width / height, 0.1, 50.0)
+    // Increased far clip plane from original 50.0 to 250.0 so the entire 60x60 map renders without clipping
     const aspect = this.canvas.width / Math.max(1, this.canvas.height);
-    const proj = mat4Perspective(45, aspect, 0.1, 50.0);
+    const proj = mat4Perspective(45, aspect, 0.1, 250.0);
     // Exact engine.pyc draw():
     // glRotatef(-phi, 1, 0, 0); glRotatef(-theta, 0, 1, 0); glTranslatef(-x, -z, -y);
     const rx = mat4RotateX(-camera.phi);
