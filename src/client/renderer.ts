@@ -19,18 +19,24 @@ in vec3 aPos;
 in vec4 aColor;
 uniform mat4 uMVP;
 out vec4 vColor;
+out vec3 vWorldPos;
 void main() {
   gl_Position = uMVP * vec4(aPos, 1.0);
   vColor = aColor;
+  vWorldPos = aPos;
 }
 `;
 
 const FS_SRC = `#version 300 es
 precision mediump float;
 in vec4 vColor;
+in vec3 vWorldPos;
+uniform vec3 uCamPos;
 out vec4 outColor;
 void main() {
-  outColor = vColor;
+  float dist = length(vWorldPos - uCamPos);
+  float fog = smoothstep(30.0, 105.0, dist);
+  outColor = vec4(vColor.rgb * (1.0 - fog), vColor.a);
 }
 `;
 
@@ -186,6 +192,7 @@ export class IFRenderer {
   private gl: WebGL2RenderingContext;
   private program: WebGLProgram;
   private uMVP: WebGLUniformLocation;
+  private uCamPos: WebGLUniformLocation;
   private vao: WebGLVertexArrayObject;
   private vbo: WebGLBuffer;
 
@@ -210,6 +217,7 @@ export class IFRenderer {
     }
     this.program = prog;
     this.uMVP = gl.getUniformLocation(prog, 'uMVP')!;
+    this.uCamPos = gl.getUniformLocation(prog, 'uCamPos')!;
 
     this.vao = gl.createVertexArray()!;
     this.vbo = gl.createBuffer()!;
@@ -297,6 +305,7 @@ export class IFRenderer {
 
     gl.useProgram(this.program);
     gl.uniformMatrix4fv(this.uMVP, false, this.mvp);
+    gl.uniform3f(this.uCamPos, camera.x, camera.z, camera.y);
     gl.bindVertexArray(this.vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.vbo);
 
